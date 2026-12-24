@@ -1,0 +1,26 @@
+# made from the game: never commit
+/gen/
+/build/
+/game/
+*.vpk
+*.velf
+*.elf
+*.o
+eboot.bin
+
+# the game's own files
+*.exe
+*.vpp
+*.tbl
+*.vim
+*.tga
+*.sav
+*.dll
+
+# Sony's
+*.suprx
+*.skprx
+*.psp2dmp
+
+__pycache__/
+.venv/
