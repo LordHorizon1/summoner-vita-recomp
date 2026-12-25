@@ -88,7 +88,7 @@ static int held(uint32_t b) { return (pad.buttons & b) != 0; }
 /* Scripted presses for testing: lines of "first_frame last_frame control [x y]", where control is
  * a button name, lstick, rstick or touch */
 unsigned g_frame;       /* frames shown so far */
-static int test_travel, test_screen = -1, test_tutorial = -1, test_goto;     /* goto 0: walk to the nearest box with something in it, 1: to a door */
+static int test_travel, test_screen = -1, test_tutorial = -1, test_goto, test_cast = -1, test_cast_kind;     /* cast 9 0: aim spell 9 at somebody, cast 9 1: at a place; goto 0: walk to the nearest box with something in it, 1: to a door */
 static int test_hunt;   /* script control "hunt": go to the nearest enemy; "chain": also fight it */
 int input_script(Pad *p, const char *path) {
     test_hunt = test_travel = test_goto = 0;
@@ -104,7 +104,7 @@ int input_script(Pad *p, const char *path) {
         for (n = 0; f && n < 256 && fgets(line, sizeof line, f);) {
             s[n].x = s[n].y = 0;
             if (sscanf(line, "%u %u %31s %f %f", &s[n].from, &s[n].to, name, &s[n].x, &s[n].y) < 3) continue;
-            s[n].kind = !strcmp(name, "lstick") ? 100 : !strcmp(name, "rstick") ? 101 : !strcmp(name, "touch") ? 102 : !strcmp(name, "hunt") ? 103 : !strcmp(name, "chain") ? 104 : !strcmp(name, "travel") ? 105 : !strcmp(name, "screen") ? 106 : !strcmp(name, "tutorial") ? 107 : !strcmp(name, "goto") ? 108 : -1;
+            s[n].kind = !strcmp(name, "lstick") ? 100 : !strcmp(name, "rstick") ? 101 : !strcmp(name, "touch") ? 102 : !strcmp(name, "hunt") ? 103 : !strcmp(name, "chain") ? 104 : !strcmp(name, "travel") ? 105 : !strcmp(name, "screen") ? 106 : !strcmp(name, "tutorial") ? 107 : !strcmp(name, "goto") ? 108 : !strcmp(name, "cast") ? 109 : -1;
             for (k = 0; k < 16; k++) if (!strcmp(name, names[k])) s[n].kind = k;
             if (s[n].kind < 0) { printf("unknown control %s\n", name); continue; }
             n++;
@@ -122,6 +122,7 @@ int input_script(Pad *p, const char *path) {
         else if (s[i].kind == 106) test_screen = (int)s[i].x;
         else if (s[i].kind == 107) test_tutorial = (int)s[i].x;
         else if (s[i].kind == 108) test_goto = 1 + (int)s[i].x;
+        else if (s[i].kind == 109) test_cast = (int)s[i].x, test_cast_kind = (int)s[i].y;
         else p->touch = 1, p->tx = s[i].x, p->ty = s[i].y;
     }
     return n > 0;
@@ -352,9 +353,14 @@ static const Box *in_list(const Box *b) {
 }
 
 #define SCREEN_MAP 3u
+#define SCREEN_SPELLS 5u
+#define SCREEN_SKILLS 6u
 #define SCREEN_SAVES 8u
 #define SCREEN_PAUSE 9u
 #define G_WHEEL 0x257ef88u          /* mouse wheel, counted up and down */
+static int at_last_save(void) {
+    return (int)rd32(0x5c5b9cu) + (int)rd32(0x580628u + 4 * rd32(G_LAYOUT)) >= (int)rd32(0x5c596cu);
+}
 /* Returns 0 for a screen without anything to step through. */
 static int step_menu(CPU *c, uint32_t screen, int fresh) {
     static int was_x, was_y, wait, quiet;
@@ -374,6 +380,11 @@ static int step_menu(CPU *c, uint32_t screen, int fresh) {
             const Box *b = &boxes[i];
             int row = in_list(b) != 0, best = to && in_list(to) != 0;
             if (screen == SCREEN_PAUSE) { if (i == 2) to = b; continue; }       /* "save" */
+            if (screen == SCREEN_SPELLS || screen == SCREEN_SKILLS) {      /* first line of the list, else the kinds above it */
+                if (b->y > 160 ? b->w == 32 : b->w != 40) continue;
+                if (!to || (b->y > 160 && to->y < 160)) to = b;
+                continue;
+            }
             if (b->y < 75 && b->w < 30) continue;          /* page, character and close buttons */
             if (!to || (row && !best) || (row == best && b->y < to->y)) to = b;
         }
@@ -392,6 +403,11 @@ static int step_menu(CPU *c, uint32_t screen, int fresh) {
         if (at) list = in_list(at);
         if (list && !(to && to->x == at->x && to->w == at->w) &&
             (dy > 0 ? at->y + 2 * at->h > list->y + list->h : at->y - at->h < list->y)) {
+            if (screen == SCREEN_SAVES && dy > 0 && at_last_save()) {
+                Box del = {(int)rd32(0x5c5b40u), (int)rd32(0x5c5b44u), (int)rd32(0x5c5b48u), (int)rd32(0x5c5b4cu)};
+                if (!(rd32(0x5c5b38u) & 4)) point_at(&del);     /* below the last line: the Delete button */
+                return 1;
+            }
             wr32(G_WHEEL, rd32(G_WHEEL) - (uint32_t)(dy * 120));
             return 1;
         }
@@ -570,17 +586,56 @@ static void turn_page(CPU *c, uint32_t screen) {
     *c = at;
 }
 
-/* X on a line of the saved games: that is the choice, no second press on "Save" or "Load" is needed */
-#define SAVE_CHOSEN 0x5e360cu
-static void step_saves(CPU *c) {
-    static int was, on_line, wait;
-    int x = held(PAD_CROSS);
-    if (x && !was) {
-        const Box *b = box_at(boxes, n_boxes, (int)cursor_x, (int)cursor_y);
-        on_line = b && b->w >= 200;
+/* Saved games. The line the pointer rests on becomes the chosen one, as after a click: its picture shows, and the
+ * game's Delete button means that line. X on a line saves or loads at once, Square asks to delete it. */
+#define SAVE_CHOSEN 0x5e360cu       /* line on the screen, -1: none */
+#define SAVE_FIRST 0x5c5b9cu        /* how far the list is scrolled */
+#define SAVE_COUNT 0x5c596cu
+#define SAVE_SLOT(i) (0x5e3640u + 0x130u * (uint32_t)(i))       /* -1: the "new saved game" line */
+static int asked_delete;            /* the question that comes up next is ours: start on "no" */
+static int save_line(CPU *c) {      /* the line under the pointer, -1: none */
+    uint32_t g = rd32(G_LAYOUT), all = 0xffffffffu;
+    int n = (int)rd32(SAVE_COUNT) - (int)rd32(SAVE_FIRST), shown = (int)rd32(0x580628u + 4 * g), h;
+    int x = (int)cursor_x - (int)rd32(0x580604u + 8 * g), y = (int)cursor_y - (int)rd32(0x580608u + 8 * g);
+    CPU at = *c;
+    h = (int)guest_call(c, 0x508300u, 1, &all);
+    *c = at;
+    if (n > shown) n = shown;
+    return h > 0 && x >= 0 && x < (int)rd32(0x58061cu + 4 * g) && y >= 0 && y / h < n ? y / h : -1;
+}
+static void choose_save(CPU *c, int line) {
+    uint32_t a = (uint32_t)line;
+    CPU at = *c;
+    guest_call(c, 0x425c10u, 1, &a);
+    *c = at;
+}
+static void step_saves(CPU *c, int fresh) {
+    static int was, was_square, on_line, wait, resting, rest_line = -1, rest_first;
+    int x = held(PAD_CROSS), square = held(PAD_SQUARE), line = save_line(c), first = (int)rd32(SAVE_FIRST);
+    if (fresh) wait = on_line = 0, rest_line = -1;
+    if (by_buttons) {
+        if (line >= 0 && (line != rest_line || first != rest_first)) {
+            rest_line = line; rest_first = first;
+            resting = 6;                                        /* not for every line that is only passed */
+        } else if (resting && (line < 0 || !--resting)) {
+            resting = 0;
+            if (rest_line >= 0) choose_save(c, rest_line);
+        }
     }
-    if (!x && was && on_line) wait = 4;
+    if (x && !was) on_line = line >= 0;
+    if (!x && was && on_line && line >= 0) wait = 4;
     was = x;
+    if (square && !was_square && !x && !wait && line >= 0 && rd32(SAVE_SLOT(line + first)) != 0xffffffffu) {
+        CPU at;
+        choose_save(c, line);
+        resting = 0;
+        at = *c;
+        plat_log("saved games: asking to delete line %d, %s", line + first, (const char *)HOST(SAVE_SLOT(line + first) - 0x20));
+        asked_delete = 1;
+        guest_call(c, 0x4266c0u, 0, 0);
+        *c = at;
+    }
+    was_square = square;
     if (wait && !--wait && (int32_t)rd32(SAVE_CHOSEN) >= 0) {
         CPU at = *c;
         plat_log("saved games: line %d chosen to %s", (int)rd32(SAVE_CHOSEN), rd8(0x5f4a46u) ? "save" : "load");
@@ -735,6 +790,132 @@ static void name_directions(void) {
 }
 
 /* once per frame, from the game's message loop */
+static float score_flat(uint32_t player, uint32_t pos, float range);
+static uint32_t bits(float v) { uint32_t u; memcpy(&u, &v, 4); return u; }
+/* ---- choosing who a spell or item is for ------------------------------
+ * The game waits for a click on somebody (G_AIMING 0), on a place (1) or on an object (2). The D-pad steps through
+ * those the spell can be used on, by the game's own rules (0x43b870), and the pointer stays on the one chosen.
+ * Moving the stick lets go: then it is a free pointer again. */
+#define G_SPELL 0x5bd8ecu           /* number of the spell, -1: none (an item) */
+#define SPELLS 0x22e4f98u           /* 0x80 bytes each: range, +4 bit 0 is for enemies, +8 what it does to the undead or -1 */
+static uint32_t aim_at;             /* the character chosen, 0: free pointer */
+static int aim_free;
+static float cam[12];               /* where the camera is, forward, and half a picture to the right and up */
+static void read_camera(CPU *c) {
+    static const float at_x[3] = {320, 640, 320}, at_y[3] = {240, 240, 0};
+    int i, k;
+    for (i = 0; i < 3; i++) {
+        uint32_t out = c->r[ESP] - 256, args[3];
+        float d = 0;
+        CPU at = *c;
+        args[0] = out; args[1] = bits(at_x[i]); args[2] = bits(at_y[i]);
+        c->r[ESP] -= 512;
+        guest_call(c, 0x50EBE0u, 3, args);
+        *c = at;
+        for (k = 0; k < 3; k++) {
+            if (!i) cam[k] = rdf32(out + 4 * (uint32_t)k);
+            cam[3 + 3 * i + k] = rdf32(out + 12 + 4 * (uint32_t)k);
+        }
+        if (!i) continue;
+        for (k = 0; k < 3; k++) d += cam[3 + k] * cam[3 + 3 * i + k];
+        for (k = 0; k < 3; k++) cam[3 + 3 * i + k] = cam[3 + 3 * i + k] / d - cam[3 + k];
+    }
+}
+/* where on the 640x480 picture a place in the world is; 0: behind the camera */
+static int on_picture(uint32_t pos, float up, float *x, float *y) {
+    float q[3], z = 0, sx = 0, sy = 0, xx = 0, yy = 0;
+    int k;
+    for (k = 0; k < 3; k++) q[k] = rdf32(pos + 4 * (uint32_t)k) + (k == 1 ? up : 0) - cam[k];
+    for (k = 0; k < 3; k++) {
+        z += q[k] * cam[3 + k];
+        sx += q[k] * cam[6 + k]; xx += cam[6 + k] * cam[6 + k];
+        sy += q[k] * cam[9 + k]; yy += cam[9 + k] * cam[9 + k];
+    }
+    if (z < 0.1f || xx <= 0 || yy <= 0) return 0;
+    *x = 320 + 320 * sx / xx / z;
+    *y = 240 - 240 * sy / yy / z;
+    return 1;
+}
+static int may_aim_at(CPU *c, uint32_t e) {
+    uint32_t player = rd32(G_PLAYER), type = rd32(e + 0xC), spell = rd32(G_SPELL), row = SPELLS + 0x80u * spell, a;
+    int alive = rdf32(e + 0x5F8) > 0, ok;
+    float dx = rdf32(e + 0x10) - rdf32(player + 0x10), dy = rdf32(e + 0x14) - rdf32(player + 0x14), dz = rdf32(e + 0x18) - rdf32(player + 0x18);
+    CPU at = *c;
+    if ((rd32(e + 0x84) & 3) != 3 || !(type == 4 || type == 7 || IS_CREATURE(type))) return 0;
+    if (alive == (spell == 3 || spell == 5)) return 0;          /* these two are for the dead */
+    if (spell >= 256) return type == 7;                         /* an item: the party */
+    if (rd32(G_AIMING) == 1) {                                  /* a place: at anybody's feet */
+        c->r[ECX] = player;
+        ok = type == 7 || (guest_call(c, 0x461AD0u, 1, &e) & 0xff);
+        *c = at;
+        return ok && dx * dx + dy * dy + dz * dz <= rdf32(row) * rdf32(row);
+    }
+    a = 0x10;
+    c->r[ECX] = e;
+    ok = guest_call(c, 0x455950u, 1, &a) & 0xff;
+    if (ok) ok = rd32(row + 8) != 0xffffffffu;
+    else if (rd32(row + 4) & 1) {
+        c->r[ECX] = player;
+        ok = guest_call(c, 0x461AD0u, 1, &e) & 0xff;
+    } else ok = type == 7;
+    *c = at;
+    return ok && dx * dx + dy * dy + dz * dz <= rdf32(row) * rdf32(row);
+}
+/* way 0: the best one to begin with, otherwise the next to the right (1) or left (-1), around at the ends */
+static uint32_t aim_next(CPU *c, int way) {
+    uint32_t player = rd32(G_PLAYER), e, best = 0, end = 0;
+    float bx = 0, ex = 0, now = cursor_x, x, y;
+    int n;
+    if (aim_at && on_picture(aim_at + 0x10, 0, &x, &y)) now = x;
+    for (e = rd32(G_BEINGS + 4), n = 0; e && e != G_BEINGS && n < 2000; e = rd32(e + 4), n++) {
+        if (!way && rd32(G_AIMING) == 1 && rd32(e + 0xC) == 7) continue;       /* not at one's own feet first */
+        if (!may_aim_at(c, e) || !on_picture(e + 0x10, 0, &x, &y)) continue;
+        if (!way) {
+            /* who is hurt the most of one's own, whoever is nearest of the others */
+            float s = rd32(e + 0xC) == 7 ? rdf32(e + 0x5F8) - 10000 : score_flat(player, e + 0x10, 1e6f);
+            if (x < 0 || x > 640 || y < 0 || y > 480) s += 1000;
+            if (!best || s < bx) best = e, bx = s;
+            continue;
+        }
+        if ((x < -20 || x > 660 || y < -20 || y > 500) && rd32(e + 0xC) != 7) continue;     /* out of sight */
+        if (e == aim_at) continue;
+        if ((x - now) * (float)way > 0 && (!best || (x - bx) * (float)way < 0)) best = e, bx = x;
+        if (!end || (x - ex) * (float)way < 0) end = e, ex = x;
+    }
+    return best ? best : end ? end : aim_at;
+}
+static void step_aim(CPU *c) {
+    static int was_aiming, was_way;
+    int kind = (int)rd32(G_AIMING), way = held(PAD_RIGHT | PAD_DOWN) ? 1 : held(PAD_LEFT | PAD_UP) ? -1 : 0, fresh = aiming && !was_aiming;
+    uint32_t old = aim_at, spell = rd32(G_SPELL);
+    was_aiming = aiming;
+    if (!aiming) { aim_at = 0; was_way = way; return; }
+    if (fresh) aim_at = 0, aim_free = 0, was_way = way;
+    if (pad.lx != 0 || pad.ly != 0 || pad.touch) aim_at = 0, aim_free = 1;
+    if (kind > 1 || !by_buttons) { aim_at = 0; return; }
+    read_camera(c);
+    if (aim_at) {       /* still there, and still possible? */
+        uint32_t e = rd32(G_BEINGS + 4);
+        int n;
+        for (n = 0; e && e != G_BEINGS && e != aim_at && n < 2000; n++) e = rd32(e + 4);
+        if (e != aim_at || !may_aim_at(c, e)) aim_at = 0;
+    }
+    if (way && way != was_way) aim_free = 0, aim_at = aim_next(c, way);
+    /* a place on the ground: begin at an enemy, but creatures are summoned at one's own feet */
+    else if (!aim_at && !aim_free && (!kind || !(spell >= 0x26 && spell <= 0x35))) aim_at = aim_next(c, 0);
+    was_way = way;
+    if (aim_at) {
+        float x, y;
+        if (on_picture(aim_at + 0x10, kind ? 0 : 1.0f, &x, &y)) {
+            cursor_x = clampf(x, 12, 628);
+            cursor_y = clampf(y, 24, 385);      /* not on the bar at the bottom, where a click means something else */
+        }
+    }
+    if (fresh || aim_at != old)
+        plat_log("aiming spell %d, kind %d: at character %x of kind %d, health %d, pointer %d %d", (int)spell, kind, aim_at,
+                 aim_at ? (int)rd32(aim_at + 0xC) : -1, aim_at ? (int)rdf32(aim_at + 0x5F8) : 0, (int)cursor_x, (int)cursor_y);
+}
+
 void input_pump(CPU *c) {
     static uint64_t last;
     static uint32_t last_screen = 0xffffffffu;
@@ -745,10 +926,17 @@ void input_pump(CPU *c) {
     uint32_t screen = rd32(G_SCREEN);
     int play = screen == SCREEN_PLAY;
     int scene = (rd32(G_FLAGS) & 0x20) && rd32(G_SCENE);
-    aiming = play && rd32(G_AIMING) != 0xffffffffu;
     last = now;
     memset(&pad, 0, sizeof pad);
     plat_pad(&pad);
+    if (test_cast >= 0) {       /* tests only: as if this spell had been chosen */
+        wr32(0x5bd8ecu, (uint32_t)test_cast);
+        wr32(G_AIMING, (uint32_t)test_cast_kind);
+        plat_log("test: spell %d, range %d, flags %x", test_cast, (int)rdf32(0x22e4f98u + 0x80u * (uint32_t)test_cast),
+                 rd32(0x22e4f9cu + 0x80u * (uint32_t)test_cast));
+        test_cast = -1;
+    }
+    aiming = play && rd32(G_AIMING) != 0xffffffffu;
     hunt(c);
     travel();
     go_to_thing(c);
@@ -799,8 +987,13 @@ void input_pump(CPU *c) {
                  answers > 1 ? (const char *)HOST(0x5bd4c0u) : "-");
         stale = pad.buttons;
         /* "are you sure?" (delete, new game, quit) starts on "no", the others on "yes" */
-        question_chosen = strstr((const char *)HOST(0x5bd391u), "sure") ? answers - 1 : 0;
+        question_chosen = asked_delete || strstr((const char *)HOST(0x5bd391u), "sure") ? answers - 1 : 0;
+        asked_delete = 0;
         question_was = stick_way();         /* still pushed from walking: that is not a choice */
+    }
+    if (!answers && was_question) {
+        stale = pad.buttons;                /* the press that answered must not act on what is behind the box */
+        if (screen == SCREEN_SAVES) fresh = 1;                          /* the list may be shorter now */
     }
     was_question = answers;
     {   /* the press that closes the tutorial must not also act in the world, nor one from before skip its first page */
@@ -808,6 +1001,11 @@ void input_pump(CPU *c) {
         int tutorial = rd32(G_TUTORIAL) != 0;
         if (tutorial != was_tutorial) stale |= pad.buttons;
         was_tutorial = tutorial;
+    }
+    {   /* nor the one that cast or cancelled a spell */
+        static int was_aiming;
+        if (was_aiming && !aiming) stale |= pad.buttons;
+        was_aiming = aiming;
     }
     /* a press that opened a screen must not also act inside it */
     stale &= pad.buttons;
@@ -853,11 +1051,12 @@ void input_pump(CPU *c) {
         want_key[K_RIGHT] = pad.rx > 0.3f;
         want_key[K_UP] = pad.ry < -0.4f;
         want_key[K_DOWN] = pad.ry > 0.4f;
+        step_aim(c);
         if (aiming) {
             /* choosing where a spell goes: the stick moves the pointer, X confirms, Circle cancels */
             place_cursor(cursor_x + pad.lx * 420 * dt, cursor_y + pad.ly * 420 * dt, 8);
             want_mouse[1] = held(PAD_CIRCLE);
-            want_key[K_C] = 0;
+            want_key[K_C] = want_key[K_ALT] = want_key[K_CAPS] = want_key[K_SHIFT] = want_key[K_CTRL] = 0;
         } else if (by_buttons) {
             place_cursor(320, 250, 8);          /* unseen, on the ground at the character */
         }
@@ -874,7 +1073,6 @@ void input_pump(CPU *c) {
         if (by_buttons && screen == SCREEN_TALK) stepped = step_replies(c);
         else if (by_buttons && !fresh && screen == SCREEN_OPTIONS && step_slider(c)) stepped = 1;
         else if (by_buttons) stepped = step_menu(c, screen, fresh);
-        fresh = 0;
         if (!stepped || screen == SCREEN_MAP) place_cursor(cursor_x + pad.lx * 420 * dt, cursor_y + pad.ly * 420 * dt, 1);
         if (screen != SCREEN_TALK) place_cursor(cursor_x + pad.rx * 420 * dt, cursor_y + pad.ry * 420 * dt, 1);
         want_mouse[1] = held(PAD_SQUARE);           /* item options */
@@ -883,7 +1081,11 @@ void input_pump(CPU *c) {
         if (screen == SCREEN_CHARACTER && by_buttons) x_on_chains(c);
         want_key[K_ESC] = held(PAD_CIRCLE | PAD_TRIANGLE | PAD_START);
         want_key[K_TAB] = held(PAD_SELECT | PAD_L2 | PAD_R2);       /* next character */
-        if (screen == SCREEN_SAVES) step_saves(c);
+        if (screen == SCREEN_SAVES) {
+            want_mouse[1] = 0;
+            step_saves(c, fresh);
+        }
+        fresh = 0;
         if (screen == SCREEN_SHOP && by_buttons) step_shop(c);
         turn_page(c, screen);
     }
@@ -903,7 +1105,6 @@ void input_pump(CPU *c) {
 /* the game has just found that a chain attack is possible now (0x43cb4d) */
 void input_chain(CPU *c) { (void)c; chain_open = 2; }
 
-static uint32_t bits(float v) { uint32_t u; memcpy(&u, &v, 4); return u; }
 
 /* Called inside the game's own mouse-to-command function (0x4345c5), ESI = the command:
  * flags, x, y. Flag 0x10 is "keep walking toward the cursor", 4 is a click.
@@ -1001,6 +1202,11 @@ void input_target(CPU *c) {
     float best = 1e9f, s;
     int click = (rd32(c->r[EBX]) & 4) != 0;
     no_pick = 0;
+    if (aiming && aim_at && by_buttons && rd32(G_AIMING) == 0) {       /* the one chosen, whoever stands in front */
+        c->r[ESI] = aim_at;
+        if (click) plat_log("spell or item %d used on character %x", (int)rd32(G_SPELL), aim_at);
+        return;
+    }
     if (!by_buttons || aiming || !player || c->r[ESI]) return;
     no_pick = 1;
     for (e = rd32(G_BEINGS + 4), n = 0; e && e != G_BEINGS && n < 2000; e = rd32(e + 4), n++) {

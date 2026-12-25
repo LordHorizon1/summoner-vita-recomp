@@ -112,6 +112,10 @@ needs an overclocking plugin. Overclocking adds heat and uses more battery, and 
 
 In menus, the D-pad or left stick chooses, X confirms, Circle goes back, and L and R change pages.
 
+**Casting on someone:** after you pick a spell, the pointer goes to a suitable target. The D-pad switches between targets, X casts and Circle cancels. Move the left stick to aim freely.
+
+**Deleting a save:** on the Save or Load screen, choose a save and press Square, then choose Yes.
+
 ## If something goes wrong
 
 - **Your saves** are in `ux0:data/summoner/user/savegame/`. Copy them somewhere safe before you delete anything.
