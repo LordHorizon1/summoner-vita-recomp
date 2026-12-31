@@ -15,7 +15,7 @@ This is a free fan project. It isn't affiliated with or endorsed by THQ Nordic, 
 - Tested on one Vita, running at about 500 MHz, from the start of the game to the sewers. **Later parts are untested.**
 - Saving, sound, menus, shops, fights and chain attacks work with buttons and touch.
 - The game's movies play if you build the optional movie player (see step 2). Without it they are skipped.
-  In this version they have only been tested in an emulator so far.
+  They have been tested on a real Vita.
 - Not working: multiplayer.
 
 ## What you need
