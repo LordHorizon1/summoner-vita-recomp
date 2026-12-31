@@ -483,3 +483,88 @@ void plat_log_stages(unsigned frames) {
     jobs_report(frames);
     sound_report(frames);
 }
+
+#ifdef MOVIES
+#include "movie.h"
+/* The game caches texture units and GL settings. Restore these before handing
+ * control back, including settings the next game frame may omit as redundant. */
+static GLuint movie_tex[3];
+static unsigned movie_index;
+static GLint movie_mode;
+static GLint movie_view[4];
+static GLfloat movie_clear[4];
+int movie_begin(void) {
+    if (!gl_ready) return 0;
+    flush();
+    glFinish();
+    /* none of the game's arrays while the movie draws; the next flush() sets them up again */
+    client_unit(1); glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+    client_unit(0); glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+    glDisableClientState(GL_VERTEX_ARRAY); glDisableClientState(GL_COLOR_ARRAY);
+    gl_arrays=0;
+    movie_index=0;
+    glGenTextures(3,movie_tex);
+    if (!movie_tex[0] || !movie_tex[1] || !movie_tex[2]) {
+        glDeleteTextures(3,movie_tex);
+        return 0;
+    }
+    movie_mode=GL_MODELVIEW;
+    movie_view[0]=movie_view[1]=0;
+    movie_view[2]=PLAT_SCREEN_W; movie_view[3]=PLAT_SCREEN_H;
+    glGetIntegerv(GL_MATRIX_MODE,&movie_mode);
+    glGetIntegerv(GL_VIEWPORT,movie_view);
+    glGetFloatv(GL_COLOR_CLEAR_VALUE,movie_clear);
+    glActiveTexture(GL_TEXTURE1); glDisable(GL_TEXTURE_2D);
+    glActiveTexture(GL_TEXTURE0); glEnable(GL_TEXTURE_2D);
+    glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,GL_REPLACE);
+    glDisable(GL_FOG); glDisable(GL_DEPTH_TEST); glDisable(GL_CULL_FACE);
+    glDisable(GL_ALPHA_TEST); glDisable(GL_BLEND); glDisable(GL_SCISSOR_TEST);
+    glMatrixMode(GL_PROJECTION); glPushMatrix(); glLoadIdentity();
+    glMatrixMode(GL_MODELVIEW); glPushMatrix(); glLoadIdentity();
+    glViewport(117,0,726,544);
+    glClearColor(0,0,0,1);
+    glColor4ub(255,255,255,255);
+    return 1;
+}
+void movie_present(const uint8_t *rgba) {
+    extern volatile uint32_t g_pictures;
+    extern unsigned g_frame;
+    glBindTexture(GL_TEXTURE_2D,movie_tex[movie_index%3]);
+    if (movie_index++<3) {
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MIN_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_MAG_FILTER,GL_LINEAR);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_S,GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D,GL_TEXTURE_WRAP_T,GL_CLAMP_TO_EDGE);
+        glTexImage2D(GL_TEXTURE_2D,0,GL_RGBA,640,480,0,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
+    } else glTexSubImage2D(GL_TEXTURE_2D,0,0,0,640,480,GL_RGBA,GL_UNSIGNED_BYTE,rgba);
+    glClear(GL_COLOR_BUFFER_BIT);
+    glBegin(GL_TRIANGLE_STRIP);
+    glTexCoord2f(0,0); glVertex3f(-1,1,0);
+    glTexCoord2f(0,1); glVertex3f(-1,-1,0);
+    glTexCoord2f(1,0); glVertex3f(1,1,0);
+    glTexCoord2f(1,1); glVertex3f(1,-1,0);
+    glEnd();
+    vglSwapBuffers(GL_FALSE);
+    ++g_pictures;
+    ++g_frame;      /* for scripted tests; the game's next picture sets it back */
+}
+void movie_end(void) {
+    glFinish();
+    glBindTexture(GL_TEXTURE_2D,bound[0]==UNKNOWN?0:bound[0]);
+    glDeleteTextures(3,movie_tex);
+    glTexEnvi(GL_TEXTURE_ENV,GL_TEXTURE_ENV_MODE,s_env[0]==UNKNOWN?GL_MODULATE:s_env[0]);
+    glDisable(GL_TEXTURE_2D);
+    for (unsigned i=0;i<ncaps;i++) {
+        if(caps[i][0]==GL_TEXTURE_2D) glActiveTexture(GL_TEXTURE0+caps[i][1]);
+        if(caps[i][2]) glEnable(caps[i][0]); else glDisable(caps[i][0]);
+    }
+    glActiveTexture(GL_TEXTURE0+gl_server_unit);
+    glClientActiveTexture(GL_TEXTURE0+gl_client_unit);
+    glMatrixMode(GL_MODELVIEW); glPopMatrix();
+    glMatrixMode(GL_PROJECTION); glPopMatrix(); glMatrixMode(movie_mode);
+    glViewport(movie_view[0],movie_view[1],movie_view[2],movie_view[3]);
+    glClearColor(movie_clear[0],movie_clear[1],movie_clear[2],movie_clear[3]);
+    glColor4ubv((const GLubyte*)&color);
+    gl_arrays=0;
+}
+#endif

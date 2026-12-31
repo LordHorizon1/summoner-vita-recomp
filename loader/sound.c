@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include "guest.h"
 #include "sound.h"
+#include "movie.h"
 
 #ifdef __vita__
 #include <psp2/audioout.h>
@@ -325,6 +326,9 @@ static int player(SceSize n, void *arg) {
     if (port < 0) { plat_log("sound port not opened: %x", (unsigned)port); return 0; }
     plat_log("sound port open");
     for (;; k ^= 1) {
+#ifdef MOVIES
+        if (!movie_mix(out[k], OUT_FRAMES))
+#endif
         mix_block(out[k]);
         if (sceAudioOutOutput(port, out[k]) < 0) sceKernelDelayThread(20000);
     }
@@ -872,3 +876,7 @@ const Api g_api_sound[] = {
     E(timeSetEvent), E(timeKillEvent), E(mmioOpenA), E(mmioClose), E(mmioSeek), E(mmioRead), E(mmioDescend), E(mmioAscend),
     {0, 0}
 };
+
+#ifdef MOVIES
+void movie_sound_start(void) { start(); }
+#endif

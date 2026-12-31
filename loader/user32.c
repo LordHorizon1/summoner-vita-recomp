@@ -3,6 +3,7 @@
 #include "guest.h"
 #include "input.h"
 #include "sound.h"
+#include "movie.h"
 
 #define API(name) static uint32_t api_##name(CPU *c)
 #define RET(name, value) API(name) { (void)c; return (value); }
@@ -183,7 +184,18 @@ RET(DirectInputCreateA, E_FAIL)
 API(timeGetTime) { (void)c; return (uint32_t)(plat_us() / 1000); }
 RET(timeBeginPeriod, 0)
 RET(timeEndPeriod, 0)
-API(BinkOpen) { plat_log("video skipped: %s", GSTR(ARG(0))); return 0; }
+API(BinkOpen) {
+    const char *path = GSTR(ARG(0));
+#ifdef MOVIES
+    int skipped = !movie_play(path);
+    /* The game itself only goes on to the logo of EAX sound on a PC with such a sound card; here it always comes.
+     * One press skips both: a second one could land on the title screen, where Start quits the game. */
+    if (!skipped && strstr(path, "vlogo.bik") && !rd8(0x2f798b4u)) movie_play("eaxlogo.bik");
+#else
+    plat_log("video skipped: %s", path);
+#endif
+    return 0;       /* the movie is over: the game leaves out its own loop */
+}
 RET(BinkSetSoundSystem, 0)
 RET(BinkOpenDirectSound, 0)
 

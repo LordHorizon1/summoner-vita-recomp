@@ -17,12 +17,21 @@ FLAGS = ["-O2", "-mcpu=cortex-a9", "-mfpu=neon", "-fno-strict-aliasing", "-fno-m
          "-fno-tree-vectorize", "-fno-tree-slp-vectorize",
          "-I", os.path.join(HERE, "runtime"), "-I", os.path.join(HERE, "gen"), "-I", os.path.join(HERE, "loader")]
 
+# made by build_ffmpeg.sh; without it the movies are skipped
+MOVIES = os.path.join(HERE, "build", "ffmpeg")
+MOVIE_LIBS = [os.path.join(MOVIES, "lib", "lib%s.a" % n) for n in ("avformat", "avcodec", "swscale", "swresample", "avutil")]
+if all(map(os.path.isfile, MOVIE_LIBS)):
+    FLAGS += ["-DMOVIES", "-I", os.path.join(MOVIES, "include")]
+else:
+    MOVIE_LIBS = []
+
 
 def compile_one(src):
-    obj = os.path.join(OUT, os.path.basename(src)[:-2] + ".o")
+    kind = "_movies.o" if MOVIE_LIBS and os.sep + "loader" + os.sep in src else ".o"      # so either can follow the other
+    obj = os.path.join(OUT, os.path.basename(src)[:-2] + kind)
     deps = [src, os.path.join(HERE, "runtime", "cpu.h"), os.path.join(HERE, "runtime", "gen.h")]
     if os.sep + "loader" + os.sep in src:
-        deps += glob.glob(os.path.join(HERE, "loader", "*.h"))
+        deps += glob.glob(os.path.join(HERE, "loader", "*.h")) + MOVIE_LIBS
     if os.path.exists(obj) and os.path.getmtime(obj) > max(map(os.path.getmtime, deps)):
         return src, obj, 0, ""
     p = subprocess.run([CC, *FLAGS, "-c", src, "-o", obj], capture_output=True, text=True)
@@ -31,6 +40,7 @@ def compile_one(src):
 
 def main():
     os.makedirs(OUT, exist_ok=True)
+    print("movies:", "yes" if MOVIE_LIBS else "no, they will be skipped (build_ffmpeg.sh has not been run)")
     srcs = glob.glob(os.path.join(HERE, "gen", "*.c")) + glob.glob(os.path.join(HERE, "runtime", "*.c"))
     srcs += [s for s in glob.glob(os.path.join(HERE, "loader", "*.c")) if not s.endswith(("host_pc.c", "gl_pc.c"))]
     t = time.time()
@@ -67,7 +77,7 @@ def segments():
 def link(objs):
     with open(os.path.join(OUT, "objs.rsp"), "w") as f:
         f.writelines('"%s"\n' % o.replace("\\", "/") for o in objs)
-    tool("arm-vita-eabi-gcc", "-Wl,-q", "@objs.rsp", "-lvitaGL", "-lvitashark", "-lSceShaccCgExt", "-lSceShaccCg_stub", "-ltaihen_stub",
+    tool("arm-vita-eabi-gcc", "-Wl,-q", "@objs.rsp", *MOVIE_LIBS, "-lvitaGL", "-lvitashark", "-lSceShaccCgExt", "-lSceShaccCg_stub", "-ltaihen_stub",
          "-lmathneon", "-lSceGxm_stub", "-lSceAudio_stub", "-lSceDisplay_stub", "-lSceCtrl_stub", "-lSceTouch_stub", "-lScePower_stub", "-lSceAppMgr_stub",
          "-lSceCommonDialog_stub", "-lSceKernelDmacMgr_stub", "-lSceRazorCapture_stub", "-lstdc++", "-lm", "-lSceSysmem_stub", "-lSceKernelThreadMgr_stub",
          "-lSceIofilemgr_stub", "-o", "summoner.elf", produces=os.path.join(OUT, "summoner.elf"))

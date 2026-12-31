@@ -14,12 +14,14 @@ This is a free fan project. It isn't affiliated with or endorsed by THQ Nordic, 
 - Locked to 30 FPS. In play on a real Vita it usually holds 30, with dips while loading.
 - Tested on one Vita, running at about 500 MHz, from the start of the game to the sewers. **Later parts are untested.**
 - Saving, sound, menus, shops, fights and chain attacks work with buttons and touch.
-- Not working: the intro and other video files are skipped, and multiplayer is not supported.
+- The game's movies play if you build the optional movie player (see step 2). Without it they are skipped.
+  In this version they have only been tested in an emulator so far.
+- Not working: multiplayer.
 
 ## What you need
 
 **On your PC**
-- Windows 10 or 11, 64-bit. Linux and macOS might work but haven't been tried.
+- Windows 10 or 11, 64-bit. One person has built it on macOS. Linux might work but hasn't been tried.
 - [Python](https://www.python.org/downloads/) 3.10 or newer, and [Git](https://git-scm.com/downloads)
 - Your own copy of Summoner from [GOG](https://www.gog.com/en/game/summoner), installed. Only this version is
   supported; the build script checks it.
@@ -62,6 +64,23 @@ python build.py --game "C:\GOG Games\Summoner"
 Put your own Summoner folder in the last line: the one with `Sum.exe` in it. The script tells you if something is
 missing. When it's done, your VPK is `build\vita\summoner.vpk`.
 
+**Movies (optional):** to see the opening logos and the other movie, build the movie player once, before
+`python build.py`. It uses a small part of [FFmpeg](https://ffmpeg.org/), which the script downloads from
+ffmpeg.org and checks. It needs `make`, and on Windows it can take 10 minutes or more:
+
+```powershell
+winget install ezwinports.make
+```
+
+Open a new PowerShell window so that `make` is found, go back to the `summoner-vita-recomp` folder, and enter:
+
+```powershell
+$env:VITASDK = 'C:\vitasdk'
+& "C:\Program Files\Git\bin\bash.exe" build_ffmpeg.sh
+```
+
+`build.py` then says `movies: yes` while it compiles.
+
 If you open a new window later, set `$env:VITASDK = 'C:\vitasdk'` again first if your SDK isn't in that folder.
 
 ## Step 3: Copy everything to your Vita
@@ -71,6 +90,7 @@ Put these files from your Summoner folder into `ux0:data/summoner/game/`:
 - `Sum.exe`
 - all `.vpp` files
 - all `.tbl`, `.vim` and `.tga` files directly in the Summoner folder (not in its subfolders)
+- for the movies: the `.bik` files in `data\movies`, into `ux0:data/summoner/game/data/movies/`
 
 You can do that by USB with VitaShell, or let the script do it. Open VitaShell, press **Select** to start FTP, and use
 the address it shows:
@@ -114,6 +134,9 @@ In menus, the D-pad or left stick chooses, X confirms, Circle goes back, and L a
 
 **Casting on someone:** after you pick a spell, the pointer goes to a suitable target. The D-pad switches between targets, X casts and Circle cancels. Move the left stick to aim freely.
 
+**Movies:** Triangle or Start skips one. Select on the title screen plays the comedy movie that otherwise only comes at the
+end of the credits.
+
 **Deleting a save:** on the Save or Load screen, choose a save and press Square, then choose Yes.
 
 ## If something goes wrong
@@ -137,6 +160,8 @@ In menus, the D-pad or left stick chooses, X confirms, Circle goes back, and L a
   version for testing. Both need Visual Studio Build Tools and are only for development.
 
 Most of the code was written with an AI assistant (Claude).
+
+Thanks to [DannyDLux90](https://github.com/DannyDLux90), who wrote the movie player.
 
 ## Licence
 

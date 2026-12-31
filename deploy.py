@@ -57,7 +57,7 @@ def main():
     if not a.build_only and not os.path.exists(os.path.join(game, "Sum.exe")):
         sys.exit("no Sum.exe in %s: give your Summoner folder with --game" % game)
     f = connect(a.address.replace("ftp://", "").split(":")[0].strip("/"))
-    for d in ("ux0:/data/summoner", "ux0:/data/summoner/game"):
+    for d in ("ux0:/data/summoner", "ux0:/data/summoner/game", "ux0:/data/summoner/game/data", "ux0:/data/summoner/game/data/movies"):
         try:
             f.mkd(d)
         except error_perm:
@@ -81,6 +81,8 @@ def main():
         files = [os.path.join(game, "Sum.exe")] + sorted(glob.glob(os.path.join(game, "*.vpp")), key=os.path.getsize)
         for p in files:
             send(f, p, "ux0:/data/summoner/game", os.path.basename(p))
+        for p in sorted(glob.glob(os.path.join(game, "data", "movies", "*.bik")), key=os.path.getsize):
+            send(f, p, "ux0:/data/summoner/game/data/movies", os.path.basename(p))
     f.quit()
     print("done")
 

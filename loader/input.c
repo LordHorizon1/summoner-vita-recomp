@@ -7,6 +7,7 @@
 #include <string.h>
 #include "guest.h"
 #include "input.h"
+#include "movie.h"
 
 /* game variables */
 #define G_SCREEN 0x5bd814u          /* which screen is up */
@@ -133,6 +134,7 @@ uint32_t guest_call(CPU *c, uint32_t fn, int n, const uint32_t *args);     /* us
 /* Conversations (0x409000): up and down step through the replies by putting the pointer on
  * them, so X says the highlighted one. Returns 0 when there is nothing to step through. */
 #define SCREEN_TALK 13u
+#define SCREEN_TITLE 14u
 #define T_STATE 0x5bc48cu           /* 1: reading, 3: replies shown */
 #define T_LIST 0x2545b68u           /* the list: x +4, y +8, scroll target +0x10, width +0x14, count +0x24 */
 #define T_LINES 0x2545b80u          /* 0x18 bytes a reply: offset +0, height +0x20 */
@@ -929,6 +931,20 @@ void input_pump(CPU *c) {
     last = now;
     memset(&pad, 0, sizeof pad);
     plat_pad(&pad);
+#ifdef MOVIES
+    if (screen == SCREEN_TITLE) {   /* Select plays the movie that otherwise only comes after the long credits */
+        static uint32_t held;
+        uint32_t select = pad.buttons & PAD_SELECT;
+        if (select && !held && !was_question) {
+            movie_play("geeks.bik");
+            memset(&pad, 0, sizeof pad);
+            plat_pad(&pad);
+            stale |= pad.buttons;
+        }
+        held = select;
+        pad.buttons &= ~PAD_SELECT;
+    }
+#endif
     if (test_cast >= 0) {       /* tests only: as if this spell had been chosen */
         wr32(0x5bd8ecu, (uint32_t)test_cast);
         wr32(G_AIMING, (uint32_t)test_cast_kind);
